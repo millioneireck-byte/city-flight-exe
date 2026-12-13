@@ -1,0 +1,810 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>City Flight 3D — Infinite NYC (ESP32 Tilt)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #141222; color: #fff; }
+    canvas { display: block; }
+
+    /* Top-Left Time-of-Day Bar */
+    #timeBar {
+      position: fixed; top: 12px; left: 12px; z-index: 25;
+      display: flex; gap: 6px; background: rgba(16, 16, 28, 0.86);
+      padding: 5px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.14);
+    }
+    .time-btn {
+      background: transparent; color: #cbd5e1; border: none; padding: 6px 10px;
+      border-radius: 7px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .time-btn:hover { background: rgba(255,255,255,0.1); color: #fff; }
+    .time-btn.active { background: #f97316; color: #fff; }
+
+    /* Top-Center HUD */
+    #hud {
+      position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+      display: flex; gap: 8px; z-index: 15; pointer-events: none;
+    }
+    .box {
+      background: rgba(16, 16, 28, 0.86); border: 1px solid rgba(255,255,255,0.14);
+      padding: 6px 12px; border-radius: 9px; text-align: center; min-width: 74px;
+    }
+    .label { font-size: 10px; letter-spacing: 1px; color: #94a3b8; font-weight: 700; }
+    .val { font-size: 17px; font-weight: 800; margin-top: 1px; color: #fff; }
+    #lives { color: #fb7185; letter-spacing: 2px; }
+
+    /* Top-Right Controls */
+    #controls {
+      position: fixed; top: 12px; right: 12px; z-index: 25;
+      display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end;
+    }
+    .btn {
+      background: #2563eb; color: #fff; border: none; padding: 8px 12px;
+      border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer;
+      border: 1px solid rgba(255,255,255,0.12);
+    }
+    .btn:hover { filter: brightness(1.12); }
+    .btn.ble { background: #0ea5e9; }
+    .btn.ble.connected { background: #16a34a; }
+    .btn.usb { background: #7c3aed; }
+    .btn.usb.connected { background: #16a34a; }
+    .btn.sec { background: rgba(24, 24, 40, 0.9); }
+
+    /* Settings Popover */
+    #settingsPanel {
+      position: fixed; top: 56px; right: 12px; width: 255px; z-index: 35;
+      background: rgba(16, 16, 28, 0.96); border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 12px; padding: 14px; display: none; flex-direction: column; gap: 10px;
+      font-size: 12px;
+    }
+    #settingsPanel.open { display: flex; }
+    .set-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .set-row input[type="range"] { width: 115px; accent-color: #f97316; }
+
+    /* Bottom-Left Telemetry */
+    #telemetry {
+      position: fixed; bottom: 12px; left: 12px; z-index: 15;
+      background: rgba(16, 16, 28, 0.84); border: 1px solid rgba(255,255,255,0.12);
+      padding: 7px 11px; border-radius: 8px; font-size: 11px; font-family: Consolas, monospace;
+      color: #e2e8f0; line-height: 1.45;
+    }
+
+    /* Bottom-Right Radar */
+    #radarWrap {
+      position: fixed; bottom: 12px; right: 12px; z-index: 15;
+      width: 126px; height: 126px; border-radius: 50%;
+      background: rgba(12, 16, 26, 0.86); border: 2px solid rgba(56, 189, 248, 0.55);
+      overflow: hidden;
+    }
+    #radarCanvas { width: 126px; height: 126px; display: block; }
+
+    /* Start / Game Over Overlay */
+    #overlay {
+      position: fixed; inset: 0; z-index: 30;
+      background: rgba(10, 10, 20, 0.58);
+      display: flex; align-items: center; justify-content: center;
+      pointer-events: auto;
+    }
+    .card {
+      background: rgba(16, 18, 32, 0.94); border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 16px; padding: 24px 28px; text-align: center; max-width: 410px; width: 92%;
+    }
+    .card h1 { font-size: 26px; margin-bottom: 6px; letter-spacing: 0.5px; }
+    .card p { font-size: 13px; color: #cbd5e1; margin-bottom: 16px; line-height: 1.5; }
+    .play-btn {
+      background: #f97316; color: #fff; border: none; padding: 12px 26px;
+      border-radius: 10px; font-size: 15px; font-weight: 800; cursor: pointer;
+      width: 100%;
+    }
+    .play-btn:hover { filter: brightness(1.1); }
+    .hint { font-size: 11px; color: #94a3b8; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <div id="timeBar">
+    <button class="time-btn" data-mode="day">☀ Day</button>
+    <button class="time-btn active" data-mode="sunset">🌇 Sunset</button>
+    <button class="time-btn" data-mode="night">🌙 Night</button>
+  </div>
+
+  <div id="hud">
+    <div class="box"><div class="label">SCORE</div><div class="val" id="score">0</div></div>
+    <div class="box"><div class="label">TIME</div><div class="val" id="time">90.0</div></div>
+    <div class="box"><div class="label">RINGS</div><div class="val" id="rings">0/30</div></div>
+    <div class="box"><div class="label">COMBO</div><div class="val" id="combo">x1</div></div>
+    <div class="box"><div class="label">LIVES</div><div class="val" id="lives">♥♥♥</div></div>
+  </div>
+
+  <div id="controls">
+    <button class="btn ble" id="bleBtn">Connect BLE</button>
+    <button class="btn usb" id="usbBtn">Connect USB</button>
+    <button class="btn sec" id="soundBtn">🔊</button>
+    <button class="btn sec" id="settingsBtn">⚙</button>
+  </div>
+
+  <div id="settingsPanel">
+    <strong style="font-size:13px;">ESP32 Tilt Calibration</strong>
+    <button class="btn ble" id="zeroBtn" style="width:100%;">Zero / Recenter Tilt</button>
+    <label class="set-row"><span>Invert Roll (Left/Right)</span><input type="checkbox" id="invRoll"></label>
+    <label class="set-row"><span>Invert Pitch (Up/Down)</span><input type="checkbox" id="invPitch"></label>
+    <label class="set-row"><span>Swap Roll &amp; Pitch</span><input type="checkbox" id="swapAxes"></label>
+    <label class="set-row"><span>Sensitivity</span><input type="range" id="sensSlider" min="0.5" max="2.2" step="0.1" value="1.1"></label>
+    <label class="set-row"><span>Deadzone (°)</span><input type="range" id="deadSlider" min="0" max="10" step="0.5" value="2.5"></label>
+  </div>
+
+  <div id="telemetry">
+    CTRL: Keyboard | ALT: 14m<br>
+    ROLL: 0.0° | PITCH: 0.0° | CHUNKS: 25
+  </div>
+
+  <div id="radarWrap">
+    <canvas id="radarCanvas" width="126" height="126"></canvas>
+  </div>
+
+  <div id="overlay">
+    <div class="card">
+      <h1 id="ovTitle">CITY FLIGHT 3D</h1>
+      <p id="ovDesc">Infinite NYC Sky Grid. Fly through golden rings, dodge skyscrapers, and turn 360° in any direction.</p>
+      <button class="play-btn" id="startBtn">TAKE OFF</button>
+      <div class="hint">Click <b>Connect BLE</b> for ESP32 tilt control, or fly with <b>WASD / Arrow Keys</b> (<b>Shift</b> = Boost, <b>1/2/3</b> = Day/Sunset/Night).</div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+
+    // --- Renderer & Scene ---
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 1.0, 420);
+
+    const hemiLight = new THREE.HemisphereLight(0xffddb0, 0x2a243b, 1.1);
+    scene.add(hemiLight);
+    const sunLight = new THREE.DirectionalLight(0xffbf7a, 1.25);
+    sunLight.position.set(80, 120, 60);
+    scene.add(sunLight);
+
+    // Sun / Moon Visual Orb
+    const skyOrb = new THREE.Mesh(
+      new THREE.SphereGeometry(14, 16, 16),
+      new THREE.MeshBasicMaterial({ color: 0xffb347, fog: false })
+    );
+    scene.add(skyOrb);
+
+    // --- Procedural Building Window Texture ---
+    function makeWindowTexture(baseHex, litHex, darkHex) {
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = baseHex;
+      ctx.fillRect(0, 0, 128, 256);
+      for (let y = 8; y < 248; y += 16) {
+        for (let x = 8; x < 120; x += 16) {
+          ctx.fillStyle = Math.random() > 0.42 ? litHex : darkHex;
+          ctx.fillRect(x, y, 10, 10);
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    const buildingStyles = [
+      { day: makeWindowTexture('#94a3b8', '#e2e8f0', '#475569'), night: makeWindowTexture('#1e293b', '#fde047', '#0f172a') },
+      { day: makeWindowTexture('#b08968', '#f1f5f9', '#5c4738'), night: makeWindowTexture('#241c1a', '#fdba74', '#120e0d') },
+      { day: makeWindowTexture('#64748b', '#cbd5e1', '#334155'), night: makeWindowTexture('#172030', '#7dd3fc', '#0b111d') },
+      { day: makeWindowTexture('#a8a29e', '#fef3c7', '#57534e'), night: makeWindowTexture('#232020', '#fef08a', '#111010') }
+    ];
+    const buildingMats = buildingStyles.map(s => new THREE.MeshLambertMaterial({ map: s.day }));
+
+    // Shared Geometries & Materials (Zero GC churn)
+    const CHUNK_SIZE = 72;
+    const STREET_W = 24;
+    const BLOCK_SIZE = CHUNK_SIZE - STREET_W; // 48
+    const HALF_CHUNK = CHUNK_SIZE / 2;
+
+    const roadMat = new THREE.MeshLambertMaterial({ color: 0x1e222b });
+    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+    const crossMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+    const sidewalkMat = new THREE.MeshLambertMaterial({ color: 0x64748b });
+    const parkMat = new THREE.MeshLambertMaterial({ color: 0x2f855a });
+    const roofMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
+    const treeLeafMat = new THREE.MeshLambertMaterial({ color: 0x22c55e });
+    const treeTrunkMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
+
+    const groundGeo = new THREE.PlaneGeometry(CHUNK_SIZE, CHUNK_SIZE);
+    groundGeo.rotateX(-Math.PI / 2);
+    const sidewalkGeo = new THREE.BoxGeometry(BLOCK_SIZE, 0.5, BLOCK_SIZE);
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const stripeNSGeo = new THREE.PlaneGeometry(0.45, 7);
+    stripeNSGeo.rotateX(-Math.PI / 2);
+    const stripeEWGeo = new THREE.PlaneGeometry(7, 0.45);
+    stripeEWGeo.rotateX(-Math.PI / 2);
+    const crossGeo = new THREE.PlaneGeometry(1.4, 4.2);
+    crossGeo.rotateX(-Math.PI / 2);
+    const trunkGeo = new THREE.CylinderGeometry(0.4, 0.5, 2.5, 6);
+    const crownGeo = new THREE.ConeGeometry(2.4, 5.5, 6);
+
+    // Deterministic chunk PRNG
+    function hash2D(cx, cz) {
+      let n = Math.imul(cx, 374761393) ^ Math.imul(cz, 668265263);
+      n = Math.imul(n ^ (n >>> 13), 1274126177);
+      return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+    }
+
+    // --- Infinite 5x5 Chunk Manager ---
+    const worldGroup = new THREE.Group();
+    scene.add(worldGroup);
+    const activeChunks = new Map(); // key -> { group, cx, cz, colliders: [] }
+
+    function createChunk(cx, cz) {
+      const group = new THREE.Group();
+      group.position.set(cx * CHUNK_SIZE, 0, cz * CHUNK_SIZE);
+
+      // Road base
+      const road = new THREE.Mesh(groundGeo, roadMat);
+      road.position.y = 0;
+      group.add(road);
+
+      // Yellow dashed street lines along the edges (avenues & cross streets)
+      for (let i = -2; i <= 2; i++) {
+        const s1 = new THREE.Mesh(stripeNSGeo, stripeMat);
+        s1.position.set(-HALF_CHUNK + 0.1, 0.08, i * 13);
+        group.add(s1);
+        const s2 = new THREE.Mesh(stripeEWGeo, stripeMat);
+        s2.position.set(i * 13, 0.08, -HALF_CHUNK + 0.1);
+        group.add(s2);
+      }
+
+      // Crosswalk marks near intersection corner
+      for (let k = -2; k <= 2; k++) {
+        const cw = new THREE.Mesh(crossGeo, crossMat);
+        cw.position.set(-HALF_CHUNK + k * 3.2, 0.09, -HALF_CHUNK + 13.5);
+        group.add(cw);
+      }
+
+      const seed = hash2D(cx, cz);
+      const isPark = seed < 0.14;
+      const colliders = [];
+
+      const pad = new THREE.Mesh(sidewalkGeo, isPark ? parkMat : sidewalkMat);
+      pad.position.y = 0.25;
+      group.add(pad);
+
+      if (isPark) {
+        // Simple lightweight park trees
+        for (let t = 0; t < 5; t++) {
+          const r1 = hash2D(cx * 17 + t, cz * 31);
+          const r2 = hash2D(cx * 29, cz * 13 + t);
+          const tx = (r1 - 0.5) * 34;
+          const tz = (r2 - 0.5) * 34;
+          const trunk = new THREE.Mesh(trunkGeo, treeTrunkMat);
+          trunk.position.set(tx, 1.75, tz);
+          const crown = new THREE.Mesh(crownGeo, treeLeafMat);
+          crown.position.set(tx, 5.2, tz);
+          group.add(trunk, crown);
+        }
+      } else {
+        // 2x2 grid of skyscrapers on the city block
+        const offsets = [[-11, -11], [11, -11], [-11, 11], [11, 11]];
+        offsets.forEach(([ox, oz], idx) => {
+          const rH = hash2D(cx * 7 + idx, cz * 11 + idx * 3);
+          const rW = hash2D(cx * 13 + idx, cz * 5 + idx);
+          const rStyle = Math.floor(hash2D(cx + idx * 9, cz - idx * 4) * buildingMats.length);
+          const w = 14 + rW * 5.5;
+          const d = 14 + hash2D(cx * 3, cz * 19 + idx) * 5.5;
+          const h = 22 + rH * 58;
+
+          const b = new THREE.Mesh(boxGeo, buildingMats[rStyle]);
+          b.scale.set(w, h, d);
+          b.position.set(ox, h * 0.5 + 0.5, oz);
+          group.add(b);
+
+          // Rooftop cap
+          const cap = new THREE.Mesh(boxGeo, roofMat);
+          cap.scale.set(w * 0.55, 2.2, d * 0.55);
+          cap.position.set(ox, h + 1.6, oz);
+          group.add(cap);
+
+          colliders.push({
+            cx, cz,
+            minX: ox - w * 0.5 - 1.3, maxX: ox + w * 0.5 + 1.3,
+            minZ: oz - d * 0.5 - 1.3, maxZ: oz + d * 0.5 + 1.3,
+            maxY: h + 1.5
+          });
+        });
+      }
+
+      worldGroup.add(group);
+      return { group, cx, cz, colliders };
+    }
+
+    function updateChunks(planeX, planeZ) {
+      const curCX = Math.round(planeX / CHUNK_SIZE);
+      const curCZ = Math.round(planeZ / CHUNK_SIZE);
+      const needed = new Set();
+
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          const cx = curCX + dx;
+          const cz = curCZ + dz;
+          const key = `${cx},${cz}`;
+          needed.add(key);
+          if (!activeChunks.has(key)) {
+            activeChunks.set(key, createChunk(cx, cz));
+          }
+        }
+      }
+
+      // Erase chunks behind/far away
+      for (const [key, chunk] of activeChunks.entries()) {
+        if (!needed.has(key)) {
+          worldGroup.remove(chunk.group);
+          activeChunks.delete(key);
+        }
+      }
+    }
+
+    // --- Airplane Model ---
+    const plane = new THREE.Group();
+    const planeBody = new THREE.Group();
+    plane.add(planeBody);
+
+    const whiteMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+    const redMat = new THREE.MeshLambertMaterial({ color: 0xef4444 });
+    const darkMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+
+    const fuselage = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.72, 3.3), whiteMat);
+    const cockpit = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.42, 1.15), darkMat);
+    cockpit.position.set(0, 0.42, -0.3);
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.25, 8), redMat);
+    nose.rotation.x = -Math.PI / 2;
+    nose.position.set(0, 0, -2.25);
+    const wings = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.14, 1.05), redMat);
+    wings.position.set(0, 0.02, -0.25);
+    const tailH = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.12, 0.6), whiteMat);
+    tailH.position.set(0, 0.2, 1.35);
+    const tailV = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.95, 0.7), redMat);
+    tailV.position.set(0, 0.55, 1.3);
+
+    const propGroup = new THREE.Group();
+    propGroup.position.set(0, 0, -2.92);
+    const blade1 = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.12, 0.06), darkMat);
+    const blade2 = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.5, 0.06), darkMat);
+    propGroup.add(blade1, blade2);
+
+    planeBody.add(fuselage, cockpit, nose, wings, tailH, tailV, propGroup);
+    scene.add(plane);
+
+    // --- Rings placed along flyable street corridors ---
+    const ringGeo = new THREE.TorusGeometry(3.2, 0.28, 10, 24);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+    const rings = [];
+
+    function snapToStreet(val) {
+      return Math.round((val + HALF_CHUNK) / CHUNK_SIZE) * CHUNK_SIZE - HALF_CHUNK;
+    }
+
+    function placeRingAhead(ring, distAhead) {
+      const fwdX = -Math.sin(heading);
+      const fwdZ = -Math.cos(heading);
+      const rawX = plane.position.x + fwdX * distAhead + (Math.random() - 0.5) * 44;
+      const rawZ = plane.position.z + fwdZ * distAhead + (Math.random() - 0.5) * 44;
+      // Align onto either a North-South avenue or an East-West cross street
+      if (Math.random() > 0.5) {
+        ring.position.set(snapToStreet(rawX), 8 + Math.random() * 14, rawZ);
+        ring.rotation.y = 0;
+      } else {
+        ring.position.set(rawX, 8 + Math.random() * 14, snapToStreet(rawZ));
+        ring.rotation.y = Math.PI / 2;
+      }
+      ring.visible = true;
+    }
+
+    for (let i = 0; i < 8; i++) {
+      const r = new THREE.Mesh(ringGeo, ringMat);
+      worldGroup.add(r);
+      rings.push(r);
+    }
+
+    // --- Pooled Ring-Collect Particles (Zero GC) ---
+    const burstPool = [];
+    const partGeo = new THREE.BoxGeometry(0.45, 0.45, 0.45);
+    const partMat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
+    for (let i = 0; i < 18; i++) {
+      const m = new THREE.Mesh(partGeo, partMat);
+      m.visible = false;
+      m.userData = { vel: new THREE.Vector3(), life: 0 };
+      scene.add(m);
+      burstPool.push(m);
+    }
+    function spawnBurst(pos) {
+      for (const p of burstPool) {
+        p.position.copy(pos);
+        p.userData.vel.set((Math.random()-0.5)*22, (Math.random()-0.5)*22, (Math.random()-0.5)*22);
+        p.userData.life = 0.45;
+        p.visible = true;
+      }
+    }
+
+    // --- Day / Sunset / Night Themes ---
+    const themes = {
+      day: { bg: 0x7dd3fc, fog: 0x93c5fd, hemiSky: 0xffffff, hemiGnd: 0x64748b, hemiInt: 1.15, sunCol: 0xfff7ed, sunInt: 1.2, orbCol: 0xfffbeb, orbY: 130, nightTex: false },
+      sunset: { bg: 0x5b4478, fog: 0x7c527a, hemiSky: 0xffd199, hemiGnd: 0x2a1f3d, hemiInt: 1.05, sunCol: 0xff9e5e, sunInt: 1.25, orbCol: 0xff8c42, orbY: 48, nightTex: false },
+      night: { bg: 0x0b1020, fog: 0x10172b, hemiSky: 0x60a5fa, hemiGnd: 0x0f172a, hemiInt: 0.75, sunCol: 0x93c5fd, sunInt: 0.65, orbCol: 0xe2e8f0, orbY: 110, nightTex: true }
+    };
+    let currentMode = 'sunset';
+
+    function applyTheme(mode) {
+      currentMode = mode;
+      const t = themes[mode];
+      scene.background = new THREE.Color(t.bg);
+      scene.fog = new THREE.Fog(t.fog, 95, 290);
+      hemiLight.color.setHex(t.hemiSky);
+      hemiLight.groundColor.setHex(t.hemiGnd);
+      hemiLight.intensity = t.hemiInt;
+      sunLight.color.setHex(t.sunCol);
+      sunLight.intensity = t.sunInt;
+      skyOrb.material.color.setHex(t.orbCol);
+      buildingMats.forEach((m, i) => {
+        m.map = t.nightTex ? buildingStyles[i].night : buildingStyles[i].day;
+        m.needsUpdate = true;
+      });
+      document.querySelectorAll('.time-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    }
+    document.querySelectorAll('.time-btn').forEach(b => b.addEventListener('click', () => applyTheme(b.dataset.mode)));
+    applyTheme('sunset');
+
+    // --- Synthesized Web Audio ---
+    let audioCtx = null, soundOn = true;
+    function playTone(freq, dur, type = 'sine', vol = 0.08) {
+      if (!soundOn) return;
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.start(); osc.stop(audioCtx.currentTime + dur);
+    }
+    document.getElementById('soundBtn').addEventListener('click', (e) => {
+      soundOn = !soundOn;
+      e.target.textContent = soundOn ? '🔊' : '🔇';
+    });
+
+    // --- Input State (ESP32 BLE, USB Serial, Gamepad, Keyboard) ---
+    let rawRoll = 0, rawPitch = 0;
+    let zeroRoll = 0, zeroPitch = 0;
+    let smoothRoll = 0, smoothPitch = 0;
+    let bleConnected = false, usbConnected = false;
+    let ctrlLabel = 'Keyboard';
+    const keys = {};
+
+    const cfg = { invRoll: false, invPitch: false, swapAxes: false, sens: 1.1, dead: 2.5 };
+    document.getElementById('settingsBtn').addEventListener('click', () => document.getElementById('settingsPanel').classList.toggle('open'));
+    document.getElementById('zeroBtn').addEventListener('click', () => { zeroRoll = rawRoll; zeroPitch = rawPitch; });
+    document.getElementById('invRoll').addEventListener('change', e => cfg.invRoll = e.target.checked);
+    document.getElementById('invPitch').addEventListener('change', e => cfg.invPitch = e.target.checked);
+    document.getElementById('swapAxes').addEventListener('change', e => cfg.swapAxes = e.target.checked);
+    document.getElementById('sensSlider').addEventListener('input', e => cfg.sens = parseFloat(e.target.value));
+    document.getElementById('deadSlider').addEventListener('input', e => cfg.dead = parseFloat(e.target.value));
+
+    window.addEventListener('keydown', e => {
+      keys[e.code] = true;
+      if (e.key === '1') applyTheme('day');
+      if (e.key === '2') applyTheme('sunset');
+      if (e.key === '3') applyTheme('night');
+    });
+    window.addEventListener('keyup', e => keys[e.code] = false);
+
+    function parseSensorLine(line) {
+      const parts = line.trim().split(',');
+      if (parts.length >= 2) {
+        const r = parseFloat(parts[0]);
+        const p = parseFloat(parts[1]);
+        if (!Number.isNaN(r) && !Number.isNaN(p)) {
+          rawRoll = THREE.MathUtils.clamp(r, -60, 60);
+          rawPitch = THREE.MathUtils.clamp(p, -60, 60);
+        }
+      }
+    }
+
+    // Web Bluetooth (ESP32 Nordic UART)
+    const UART_SVC = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+    const UART_TX  = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+    document.getElementById('bleBtn').addEventListener('click', async () => {
+      if (!navigator.bluetooth) {
+        alert('Web Bluetooth is not supported in this browser. Open via Chrome or Edge.');
+        return;
+      }
+      try {
+        const dev = await navigator.bluetooth.requestDevice({
+          filters: [{ namePrefix: 'ESP32' }, { services: [UART_SVC] }],
+          optionalServices: [UART_SVC]
+        });
+        const server = await dev.gatt.connect();
+        const svc = await server.getPrimaryService(UART_SVC);
+        const ch = await svc.getCharacteristic(UART_TX);
+        await ch.startNotifications();
+        bleConnected = true;
+        ctrlLabel = 'ESP32 BLE';
+        document.getElementById('bleBtn').classList.add('connected');
+        document.getElementById('bleBtn').textContent = 'BLE Connected';
+        let buf = '';
+        ch.addEventListener('characteristicvaluechanged', ev => {
+          buf += new TextDecoder().decode(ev.target.value);
+          const lines = buf.split('\n');
+          buf = lines.pop() || '';
+          for (const ln of lines) parseSensorLine(ln);
+        });
+        dev.addEventListener('gattserverdisconnected', () => {
+          bleConnected = false;
+          ctrlLabel = usbConnected ? 'ESP32 USB' : 'Keyboard';
+          document.getElementById('bleBtn').classList.remove('connected');
+          document.getElementById('bleBtn').textContent = 'Connect BLE';
+        });
+      } catch (err) {
+        if (err.name !== 'NotFoundError') alert('BLE Error: ' + err.message);
+        else if (navigator.userAgent.includes('Electron')) alert('No ESP32 found. Check that it is powered on and Bluetooth is enabled, then try again.');
+      }
+    });
+
+    // Web Serial (USB Cable Backup)
+    document.getElementById('usbBtn').addEventListener('click', async () => {
+      if (!navigator.serial) { alert('Web Serial requires Chrome or Edge.'); return; }
+      try {
+        const port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 115200 });
+        usbConnected = true;
+        ctrlLabel = 'ESP32 USB';
+        document.getElementById('usbBtn').classList.add('connected');
+        document.getElementById('usbBtn').textContent = 'USB Connected';
+        const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
+        let buf = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += value;
+          const lines = buf.split('\n');
+          buf = lines.pop() || '';
+          for (const ln of lines) parseSensorLine(ln);
+        }
+      } catch (err) {
+        usbConnected = false;
+        document.getElementById('usbBtn').classList.remove('connected');
+        document.getElementById('usbBtn').textContent = 'Connect USB';
+        if (err.name !== 'NotFoundError' || navigator.userAgent.includes('Electron')) {
+          alert('USB Error: ' + err.message + '\nCheck the cable and close the Arduino Serial Monitor.');
+        }
+      }
+    });
+
+    // --- Game Loop & State ---
+    let running = false;
+    let score = 0, combo = 1, ringsCollected = 0, lives = 3, timeLeft = 90.0;
+    let heading = 0, invuln = 0, camRoll = 0;
+    const camPos = new THREE.Vector3(0, 18, 16);
+    const camTarget = new THREE.Vector3();
+
+    function resetGame() {
+      score = 0; combo = 1; ringsCollected = 0; lives = 3; timeLeft = 90.0;
+      heading = 0; invuln = 0; camRoll = 0;
+      plane.position.set(-HALF_CHUNK, 14, 0);
+      updateChunks(plane.position.x, plane.position.z);
+      rings.forEach((r, idx) => placeRingAhead(r, 55 + idx * 36));
+      running = true;
+      document.getElementById('overlay').style.display = 'none';
+      playTone(520, 0.14, 'triangle', 0.08);
+    }
+    document.getElementById('startBtn').addEventListener('click', resetGame);
+
+    function endGame(title, desc) {
+      running = false;
+      document.getElementById('ovTitle').textContent = title;
+      document.getElementById('ovDesc').textContent = desc;
+      document.getElementById('startBtn').textContent = 'FLY AGAIN';
+      document.getElementById('overlay').style.display = 'flex';
+    }
+
+    // Initialize preview city on load
+    plane.position.set(-HALF_CHUNK, 14, 0);
+    updateChunks(plane.position.x, plane.position.z);
+    rings.forEach((r, idx) => placeRingAhead(r, 55 + idx * 36));
+
+    // Radar Canvas
+    const radarCtx = document.getElementById('radarCanvas').getContext('2d');
+    function drawRadar() {
+      const ctx = radarCtx;
+      ctx.clearRect(0, 0, 126, 126);
+      ctx.strokeStyle = 'rgba(56,189,248,0.22)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(63, 63, 28, 0, Math.PI * 2); ctx.arc(63, 63, 54, 0, Math.PI * 2); ctx.stroke();
+
+      const cosH = Math.cos(heading), sinH = Math.sin(heading);
+      // Draw nearby rings relative to plane heading
+      ctx.fillStyle = '#facc15';
+      for (const r of rings) {
+        const dx = r.position.x - plane.position.x;
+        const dz = r.position.z - plane.position.z;
+        const rx = dx * cosH - dz * sinH;
+        const rz = dx * sinH + dz * cosH;
+        const px = 63 + rx * 0.28;
+        const py = 63 + rz * 0.28;
+        if (Math.hypot(px - 63, py - 63) < 58) {
+          ctx.beginPath(); ctx.arc(px, py, 3.2, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      // Center plane arrow
+      ctx.fillStyle = '#f97316';
+      ctx.beginPath(); ctx.moveTo(63, 56); ctx.lineTo(58, 68); ctx.lineTo(63, 65); ctx.lineTo(68, 68); ctx.closePath(); ctx.fill();
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    let lastTime = performance.now();
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+
+      propGroup.rotation.z += dt * 38;
+
+      if (!running) {
+        // Smooth orbiting preview around the city
+        const t = now * 0.00025;
+        camera.position.set(plane.position.x + Math.cos(t) * 44, 34, plane.position.z + Math.sin(t) * 44);
+        camera.lookAt(plane.position.x, 12, plane.position.z);
+        skyOrb.position.set(plane.position.x - 140, themes[currentMode].orbY, plane.position.z - 180);
+        renderer.render(scene, camera);
+        return;
+      }
+
+      timeLeft = Math.max(0, timeLeft - dt);
+      if (invuln > 0) invuln -= dt;
+
+      // Determine active tilt input
+      let inRoll = 0, inPitch = 0;
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const pad = pads && pads[0];
+
+      if (bleConnected || usbConnected) {
+        let r = rawRoll - zeroRoll;
+        let p = rawPitch - zeroPitch;
+        if (cfg.swapAxes) { const tmp = r; r = p; p = tmp; }
+        if (cfg.invRoll) r = -r;
+        if (cfg.invPitch) p = -p;
+        inRoll = Math.abs(r) < cfg.dead ? 0 : r * cfg.sens;
+        inPitch = Math.abs(p) < cfg.dead ? 0 : p * cfg.sens;
+      } else if (pad && (Math.abs(pad.axes[0]) > 0.08 || Math.abs(pad.axes[1]) > 0.08)) {
+        ctrlLabel = 'Gamepad';
+        inRoll = pad.axes[0] * 35;
+        inPitch = -pad.axes[1] * 28;
+      } else {
+        ctrlLabel = 'Keyboard';
+        if (keys['ArrowLeft'] || keys['KeyA']) inRoll = -30;
+        else if (keys['ArrowRight'] || keys['KeyD']) inRoll = 30;
+        if (keys['ArrowUp'] || keys['KeyW']) inPitch = 24;
+        else if (keys['ArrowDown'] || keys['KeyS']) inPitch = -24;
+      }
+
+      // Smooth low-pass filter so ESP32 feels rock-solid
+      smoothRoll = THREE.MathUtils.lerp(smoothRoll, THREE.MathUtils.clamp(inRoll, -45, 45), dt * 9);
+      smoothPitch = THREE.MathUtils.lerp(smoothPitch, THREE.MathUtils.clamp(inPitch, -40, 40), dt * 9);
+
+      // 360-degree turning flight physics
+      const turnRate = -THREE.MathUtils.degToRad(smoothRoll) * 1.45;
+      heading += turnRate * dt;
+
+      const boost = (keys['ShiftLeft'] || keys['ShiftRight'] || keys['Space']) ? 1.45 : 1.0;
+      const speed = 42 * boost;
+
+      plane.position.x += -Math.sin(heading) * speed * dt;
+      plane.position.z += -Math.cos(heading) * speed * dt;
+      plane.position.y = THREE.MathUtils.clamp(plane.position.y + (smoothPitch / 35) * 20 * dt, 3.0, 62.0);
+
+      // Visual attitude
+      plane.rotation.y = heading;
+      planeBody.rotation.z = -THREE.MathUtils.degToRad(smoothRoll * 1.05);
+      planeBody.rotation.x = THREE.MathUtils.degToRad(smoothPitch * 0.65);
+      planeBody.visible = invuln <= 0 || Math.floor(now / 80) % 2 === 0;
+
+      // Infinite streaming: build ahead, remove behind
+      updateChunks(plane.position.x, plane.position.z);
+
+      // Keep sky orb moving with player
+      skyOrb.position.set(plane.position.x - 120, themes[currentMode].orbY, plane.position.z - 210);
+
+      // Ring collection & recycling
+      for (const r of rings) {
+        const dist = plane.position.distanceTo(r.position);
+        if (dist < 4.5) {
+          ringsCollected++;
+          score += 100 * combo;
+          combo = Math.min(8, combo + 1);
+          spawnBurst(r.position);
+          playTone(580 + combo * 65, 0.14, 'sine', 0.09);
+          placeRingAhead(r, 115 + Math.random() * 65);
+        } else if (dist > 220) {
+          placeRingAhead(r, 110 + Math.random() * 60);
+        }
+      }
+
+      // Building collision check (only current & neighbor chunk)
+      if (invuln <= 0) {
+        const curCX = Math.round(plane.position.x / CHUNK_SIZE);
+        const curCZ = Math.round(plane.position.z / CHUNK_SIZE);
+        const chunk = activeChunks.get(`${curCX},${curCZ}`);
+        if (chunk) {
+          const lx = plane.position.x - curCX * CHUNK_SIZE;
+          const lz = plane.position.z - curCZ * CHUNK_SIZE;
+          for (const col of chunk.colliders) {
+            if (lx > col.minX && lx < col.maxX && lz > col.minZ && lz < col.maxZ && plane.position.y < col.maxY) {
+              lives--;
+              combo = 1;
+              invuln = 1.6;
+              playTone(135, 0.28, 'sawtooth', 0.11);
+              plane.position.y = Math.min(55, plane.position.y + 8);
+              if (lives <= 0) endGame('CRASHED!', `Final Score: ${score} | Rings Collected: ${ringsCollected}/30`);
+              break;
+            }
+          }
+        }
+      }
+
+      // Update particle bursts
+      for (const p of burstPool) {
+        if (p.visible) {
+          p.position.addScaledVector(p.userData.vel, dt);
+          p.userData.life -= dt;
+          if (p.userData.life <= 0) p.visible = false;
+        }
+      }
+
+      // Gimbal-free chase camera (zero flutter)
+      const backX = Math.sin(heading) * 14.5;
+      const backZ = Math.cos(heading) * 14.5;
+      const desiredCam = new THREE.Vector3(plane.position.x + backX, plane.position.y + 4.4, plane.position.z + backZ);
+      camPos.lerp(desiredCam, Math.min(1, dt * 8.5));
+      camera.position.copy(camPos);
+
+      camTarget.set(plane.position.x - Math.sin(heading) * 24, plane.position.y + 1.2, plane.position.z - Math.cos(heading) * 24);
+      camera.lookAt(camTarget);
+      camRoll = THREE.MathUtils.lerp(camRoll, -THREE.MathUtils.degToRad(smoothRoll * 0.22), dt * 6);
+      camera.rotateZ(camRoll);
+
+      // Win / Time check
+      if (ringsCollected >= 30) endGame('MISSION COMPLETE!', `You cleared 30 rings with a score of ${score}!`);
+      else if (timeLeft <= 0) endGame('TIME UP!', `Score: ${score} | Rings Collected: ${ringsCollected}/30`);
+
+      // HUD & Radar
+      document.getElementById('score').textContent = score;
+      document.getElementById('time').textContent = timeLeft.toFixed(1);
+      document.getElementById('rings').textContent = `${ringsCollected}/30`;
+      document.getElementById('combo').textContent = `x${combo}`;
+      document.getElementById('lives').textContent = '♥'.repeat(Math.max(0, lives)) || '0';
+      document.getElementById('telemetry').innerHTML =
+        `CTRL: ${ctrlLabel} | ALT: ${Math.round(plane.position.y)}m<br>` +
+        `ROLL: ${smoothRoll.toFixed(1)}° | PITCH: ${smoothPitch.toFixed(1)}° | CHUNKS: ${activeChunks.size}`;
+      drawRadar();
+
+      renderer.render(scene, camera);
+    }
+
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>

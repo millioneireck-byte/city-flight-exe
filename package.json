@@ -1,0 +1,17 @@
+{
+  "name": "city-flight-3d",
+  "version": "1.0.0",
+  "description": "3D Infinite City Flight Game with ESP32 BLE Controls",
+  "author": "CityFlight",
+  "main": "main.js",
+  "build": {
+    "appId": "com.cityflight.game",
+    "productName": "CityFlight3D",
+    "files": ["main.js", "package.json", "www/**/*"],
+    "win": { "target": "portable" }
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  }
+}

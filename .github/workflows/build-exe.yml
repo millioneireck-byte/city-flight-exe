@@ -1,0 +1,38 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Download Three.js and patch offline import
+        shell: pwsh
+        run: |
+          curl.exe -fsSL "https://unpkg.com/three@0.160.0/build/three.module.js" -o www/three.module.js
+          (Get-Content www/index.html) -replace 'https://unpkg.com/three@0.160.0/build/three.module.js', './three.module.js' | Set-Content www/index.html
+      - run: npm install
+      - run: npx electron-builder --win portable --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CityFlight3D-EXE
+          path: dist/*.exe
+      - name: Publish EXE to Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = (Get-ChildItem dist/*.exe | Select-Object -First 1).FullName
+          gh release create "build-${{ github.run_number }}" $exe --title "CityFlight3D build ${{ github.run_number }}" --notes "Windows portable EXE" --target "${{ github.sha }}"
